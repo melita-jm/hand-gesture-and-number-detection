@@ -1,6 +1,8 @@
 
 import cv2
 import mediapipe as mp
+import time
+from collections import deque, Counter
 
 mp_hands = mp.solutions.hands
 mp_drawing = mp.solutions.drawing_utils
@@ -14,6 +16,15 @@ cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 TIP_IDS = [4, 8, 12, 16, 20]
 
 WINDOW_NAME = "Two Hand Number + Gesture Detection"
+
+# Number of recent frames used for gesture smoothing
+SMOOTHING_FRAMES = 5
+
+# Maintain separate histories for both hands
+gesture_history = {
+    "Left": deque(maxlen=SMOOTHING_FRAMES),
+    "Right": deque(maxlen=SMOOTHING_FRAMES)
+}
 
 
 def is_finger_folded(landmarks, tip, pip):
@@ -120,6 +131,20 @@ def detect_named_gesture(finger_status, landmarks):
         return None
 
 
+# Smooth gesture and finger count using majority voting
+def smooth_gesture(hand_label, gesture, number):
+
+    history = gesture_history[hand_label]
+
+    # Store current gesture and finger count
+    history.append((gesture, number))
+
+    # Find the most frequently detected result
+    stable_result = Counter(history).most_common(1)[0][0]
+
+    return stable_result
+
+
 # Check whether the camera is available
 if not cap.isOpened():
     print("Error: Unable to open webcam.")
@@ -132,6 +157,10 @@ cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
 
 # Set initial window size
 cv2.resizeWindow(WINDOW_NAME, 1280, 820)
+
+# Initialize FPS variables
+previous_time = None
+fps = 0.0
 
 
 try:
@@ -168,6 +197,9 @@ try:
             total_fingers = 0
             hands_detected = 0
 
+            # Track which hands are currently visible
+            detected_hands = set()
+
             # Get original frame dimensions
             height, width, _ = frame.shape
 
@@ -182,6 +214,9 @@ try:
 
                     # Identify left or right hand
                     hand_label = handedness.classification[0].label
+
+                    # Record the detected hand
+                    detected_hands.add(hand_label)
 
                     # Draw hand landmarks
                     mp_drawing.draw_landmarks(
@@ -207,6 +242,13 @@ try:
 
                     elif gesture == "OK Sign":
                         number = 3
+
+                    # Apply gesture and finger count smoothing
+                    gesture, number = smooth_gesture(
+                        hand_label,
+                        gesture,
+                        number
+                    )
 
                     # Calculate combined finger count
                     total_fingers += number
@@ -242,6 +284,11 @@ try:
                         2
                     )
 
+            # Clear history when a hand disappears
+            for hand_label in gesture_history:
+                if hand_label not in detected_hands:
+                    gesture_history[hand_label].clear()
+
             # Resize display while preserving aspect ratio
             display_width = 1280
             display_height = int(height * display_width / width)
@@ -252,7 +299,6 @@ try:
             )
 
             # Add a separate information panel above the video
-            # This prevents the panel from covering the hands
             panel_height = 100
 
             frame = cv2.copyMakeBorder(
@@ -265,48 +311,104 @@ try:
                 value=(30, 30, 30)
             )
 
+            # Calculate FPS
+            current_time = time.perf_counter()
+
+            if previous_time is not None:
+
+                elapsed_time = current_time - previous_time
+
+                if elapsed_time > 0:
+
+                    current_fps = 1 / elapsed_time
+
+                    # Smooth FPS using Exponential Moving Average
+                    if fps == 0:
+                        fps = current_fps
+                    else:
+                        fps = 0.9 * fps + 0.1 * current_fps
+
+            previous_time = current_time
+
+            # Set FPS display color based on performance
+            if fps >= 20:
+                fps_color = (0, 255, 0)       # Green
+            elif fps >= 10:
+                fps_color = (0, 255, 255)     # Yellow
+            else:
+                fps_color = (0, 0, 255)       # Red
+
+            # -------------------------------------------
+            # ALIGNED INFORMATION PANEL
+            # -------------------------------------------
+
+            # Define equally spaced column positions
+            col1 = 25
+            col2 = display_width // 3 + 25
+            col3 = 2 * display_width // 3 + 25
+
+            # Define row positions
+            row1 = 35
+            row2 = 78
+
+            # Common font settings
+            font = cv2.FONT_HERSHEY_SIMPLEX
+            font_scale = 0.8
+            thickness = 2
+
             # Display number of detected hands
             cv2.putText(
                 frame,
                 f"Hands Detected: {hands_detected}",
-                (25, 35),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.9,
+                (col1, row1),
+                font,
+                font_scale,
                 (255, 255, 255),
-                2
+                thickness
             )
 
             # Display total finger count
             cv2.putText(
                 frame,
                 f"Total Fingers: {total_fingers if hands_detected else '-'} / 10",
-                (display_width // 2, 35),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.9,
+                (col2, row1),
+                font,
+                font_scale,
                 (0, 255, 0),
-                2
+                thickness
+            )
+
+            # Display FPS
+            cv2.putText(
+                frame,
+                f"FPS: {fps:.1f}",
+                (col3, row1),
+                font,
+                font_scale,
+                fps_color,
+                thickness
             )
 
             # Display left-hand information
             cv2.putText(
                 frame,
                 f"Left: {left_count} | {left_gesture}",
-                (25, 78),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.8,
+                (col1, row2),
+                font,
+                font_scale,
                 (255, 255, 0),
-                2
+                thickness
             )
 
             # Display right-hand information
             cv2.putText(
                 frame,
                 f"Right: {right_count} | {right_gesture}",
-                (display_width // 2, 78),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.8,
+                (col2, row2),
+                font,
+                font_scale,
                 (0, 255, 255),
-                2
+                thickness
             )
 
             # Add a separator line below the information panel
